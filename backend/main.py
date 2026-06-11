@@ -7,6 +7,12 @@ import ast
 import io
 import base64
 import time
+import sys
+import os
+import json
+import subprocess
+import tempfile
+import importlib.util
 from typing import Optional, List
 
 import numpy as np
@@ -683,6 +689,214 @@ async def parse_code(req: ParseCodeRequest):
                             apply_rcparam(ks, node.value)
 
     return ParseCodeResponse(detected_params=detected, **result)
+
+
+# ── /api/execute-code ─────────────────────────────────────────────────────────
+
+class ExecuteCodeRequest(BaseModel):
+    code: str
+    working_dir: Optional[str] = None
+
+
+class ExecuteCodeResponse(BaseModel):
+    success: bool
+    image: Optional[str] = None
+    dpi: Optional[float] = None
+    size_inches: Optional[List[float]] = None
+    stdout: Optional[str] = None
+    stderr: Optional[str] = None
+    error: Optional[str] = None
+    install_log: Optional[List[dict]] = None
+
+
+# Modules we won't try to install (stdlib + always-present scientific stack)
+_STDLIB: frozenset = frozenset({
+    "abc", "ast", "asyncio", "base64", "binascii", "builtins", "calendar",
+    "cmath", "codecs", "collections", "contextlib", "copy", "csv", "ctypes",
+    "dataclasses", "datetime", "decimal", "difflib", "enum", "fractions",
+    "functools", "gc", "getpass", "glob", "gzip", "hashlib", "heapq",
+    "hmac", "html", "http", "importlib", "inspect", "io", "itertools",
+    "json", "keyword", "linecache", "locale", "logging", "math",
+    "mimetypes", "multiprocessing", "numbers", "operator", "os", "pathlib",
+    "pickle", "platform", "pprint", "queue", "random", "re", "shutil",
+    "signal", "socket", "sqlite3", "ssl", "stat", "statistics", "string",
+    "struct", "subprocess", "sys", "tarfile", "tempfile", "textwrap",
+    "threading", "time", "timeit", "traceback", "typing", "unicodedata",
+    "unittest", "urllib", "uuid", "warnings", "weakref", "xml", "zipfile",
+    "zlib", "typing_extensions",
+    # Always installed in this environment
+    "matplotlib", "numpy", "seaborn", "PIL", "pandas", "fastapi",
+    "uvicorn", "pydantic",
+})
+
+_MODULE_TO_PKG = {
+    "PIL":          "Pillow",
+    "cv2":          "opencv-python",
+    "sklearn":      "scikit-learn",
+    "skimage":      "scikit-image",
+    "bs4":          "beautifulsoup4",
+    "yaml":         "PyYAML",
+    "dotenv":       "python-dotenv",
+    "attr":         "attrs",
+    "dateutil":     "python-dateutil",
+    "scipy":        "scipy",
+    "statsmodels":  "statsmodels",
+    "sympy":        "sympy",
+    "networkx":     "networkx",
+    "plotly":       "plotly",
+    "bokeh":        "bokeh",
+    "altair":       "altair",
+    "numba":        "numba",
+    "torch":        "torch",
+    "tensorflow":   "tensorflow",
+    "xgboost":      "xgboost",
+    "lightgbm":     "lightgbm",
+    "requests":     "requests",
+    "flask":        "Flask",
+    "sqlalchemy":   "SQLAlchemy",
+}
+
+_CAPTURE_SUFFIX = r"""
+import sys as __pf_sys, io as __pf_io, base64 as __pf_b64, json as __pf_json
+import matplotlib.pyplot as __pf_plt
+
+__pf_figs = __pf_plt.get_fignums()
+if __pf_figs:
+    __pf_fig = __pf_plt.figure(__pf_figs[-1])
+    __pf_buf = __pf_io.BytesIO()
+    __pf_fig.savefig(__pf_buf, format='png', bbox_inches='tight',
+                     dpi=__pf_fig.get_dpi() or 150)
+    __pf_buf.seek(0)
+    __pf_payload = __pf_json.dumps({
+        "image": __pf_b64.b64encode(__pf_buf.read()).decode(),
+        "dpi": float(__pf_fig.get_dpi()),
+        "size": list(__pf_fig.get_size_inches()),
+    })
+else:
+    __pf_payload = __pf_json.dumps({"error": "No matplotlib figure was created."})
+
+__pf_sys.stdout.write("\nPYFIG_RESULT:" + __pf_payload + ":END_PYFIG\n")
+__pf_sys.stdout.flush()
+"""
+
+
+def _get_third_party_imports(code: str) -> List[str]:
+    stdlib = set(_STDLIB)
+    if hasattr(sys, "stdlib_module_names"):
+        stdlib |= sys.stdlib_module_names  # type: ignore[attr-defined]
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    mods: set = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                mods.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            if node.module:
+                mods.add(node.module.split(".")[0])
+    return [m for m in mods if m not in stdlib and not m.startswith("_")]
+
+
+def _install_missing(modules: List[str]) -> List[dict]:
+    log = []
+    for mod in modules:
+        if importlib.util.find_spec(mod) is not None:
+            log.append({"module": mod, "status": "already_installed"})
+            continue
+        pkg = _MODULE_TO_PKG.get(mod, mod)
+        try:
+            res = subprocess.run(
+                [sys.executable, "-m", "pip", "install", pkg, "-q", "--exists-action", "i"],
+                capture_output=True, text=True, timeout=120,
+            )
+            if res.returncode == 0:
+                log.append({"module": mod, "package": pkg, "status": "installed"})
+            else:
+                log.append({"module": mod, "package": pkg, "status": "failed",
+                             "error": (res.stderr or "")[-400:]})
+        except subprocess.TimeoutExpired:
+            log.append({"module": mod, "package": pkg, "status": "timeout"})
+        except Exception as exc:
+            log.append({"module": mod, "package": pkg, "status": "error", "error": str(exc)})
+    return log
+
+
+def _run_user_code(code: str, working_dir: Optional[str]) -> dict:
+    # Redirect to non-interactive backend and suppress plt.show()
+    patched = (
+        "import matplotlib\nmatplotlib.use('Agg')\n"
+        + code
+            .replace("plt.show()",     "plt.gcf()  # show() suppressed")
+            .replace("pyplot.show()",  "plt.gcf()  # show() suppressed")
+        + "\n" + _CAPTURE_SUFFIX
+    )
+
+    cwd = working_dir if working_dir and os.path.isdir(working_dir) else None
+
+    with tempfile.NamedTemporaryFile(
+        mode="w", suffix=".py", delete=False, encoding="utf-8"
+    ) as f:
+        f.write(patched)
+        tmp = f.name
+
+    try:
+        proc = subprocess.run(
+            [sys.executable, tmp],
+            capture_output=True, text=True, timeout=60, cwd=cwd,
+        )
+    except subprocess.TimeoutExpired:
+        os.unlink(tmp)
+        return {"success": False, "error": "Execution timed out (60 s limit)."}
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+    stdout, stderr = proc.stdout or "", proc.stderr or ""
+
+    marker, end_marker = "PYFIG_RESULT:", ":END_PYFIG"
+    if marker in stdout and end_marker in stdout:
+        s = stdout.index(marker) + len(marker)
+        e = stdout.index(end_marker, s)
+        try:
+            payload = json.loads(stdout[s:e])
+        except json.JSONDecodeError:
+            return {"success": False, "error": "Failed to parse execution output.",
+                    "stderr": stderr}
+        if "error" in payload:
+            return {"success": False, "error": payload["error"],
+                    "stdout": stdout[:stdout.index(marker)].strip(),
+                    "stderr": stderr.strip()}
+        return {
+            "success": True,
+            "image": payload["image"],
+            "dpi": payload.get("dpi", 150),
+            "size_inches": payload.get("size", []),
+            "stdout": stdout[:stdout.index(marker)].strip(),
+            "stderr": stderr.strip(),
+        }
+
+    return {
+        "success": False,
+        "error": stderr.strip() or "Code ran but produced no matplotlib figure.",
+        "stdout": stdout.strip(),
+        "stderr": stderr.strip(),
+    }
+
+
+@app.post("/api/execute-code", response_model=ExecuteCodeResponse)
+async def execute_code(req: ExecuteCodeRequest):
+    """
+    Execute user Python code in a subprocess, auto-install missing packages,
+    and return the captured matplotlib figure as a base64 PNG.
+    """
+    modules = _get_third_party_imports(req.code)
+    install_log = _install_missing(modules) if modules else []
+    result = _run_user_code(req.code, req.working_dir)
+    return ExecuteCodeResponse(**result, install_log=install_log)
 
 
 @app.get("/api/styles")
