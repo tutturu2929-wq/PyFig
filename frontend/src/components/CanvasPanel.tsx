@@ -1,57 +1,152 @@
-import { useRef, useEffect, useState } from 'react'
+import { useRef, useEffect, useState, useCallback } from 'react'
 import { Loader2, AlertCircle, ImageOff } from 'lucide-react'
+import { PlotConfig } from '../types/plot'
 
 interface CanvasPanelProps {
   imageData: string | null
   widthPx: number
   heightPx: number
-  widthIn: number
-  heightIn: number
-  dpi: number
+  config: PlotConfig
   renderMs: number | null
   loading: boolean
   error: string | null
+  onUpdateConfig: (partial: Partial<PlotConfig>) => void
 }
 
 export default function CanvasPanel({
   imageData,
   widthPx,
   heightPx,
-  widthIn,
-  heightIn,
-  dpi,
+  config,
   renderMs,
   loading,
   error,
+  onUpdateConfig,
 }: CanvasPanelProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [scale, setScale] = useState(1)
+
+  // Drag state
+  const draggingRef = useRef(false)
+  const dragStartRef = useRef({ mx: 0, my: 0, fx: 0, fy: 0 })
+
+  // Compute canvas (page) dimensions in pixels at current scale
+  const pagePx = {
+    w: config.canvas_width,
+    h: config.canvas_height,
+  }
 
   useEffect(() => {
     const update = () => {
       if (!containerRef.current) return
       const { clientWidth, clientHeight } = containerRef.current
-      const padding = 64
-      const scaleX = (clientWidth - padding) / widthPx
-      const scaleY = (clientHeight - padding) / heightPx
-      setScale(Math.min(scaleX, scaleY, 1))
+      const padding = 80
+      const scaleX = (clientWidth - padding) / (pagePx.w * 96) // 96px per inch approx for screen
+      const scaleY = (clientHeight - padding) / (pagePx.h * 96)
+      setScale(Math.min(scaleX, scaleY, 1.2))
     }
     update()
     const ro = new ResizeObserver(update)
     if (containerRef.current) ro.observe(containerRef.current)
     return () => ro.disconnect()
-  }, [widthPx, heightPx])
+  }, [pagePx.w, pagePx.h])
 
-  const displayW = Math.round(widthPx * scale)
-  const displayH = Math.round(heightPx * scale)
+  // Base PPI for display (using 96 as screen reference)
+  const PPI = 96 * scale
+
+  // Page dimensions on screen (pixels)
+  const pageScreenW = config.canvas_width * PPI
+  const pageScreenH = config.canvas_height * PPI
+
+  // Printable area
+  const printW = config.canvas_width - config.margin_left - config.margin_right
+  const printH = config.canvas_height - config.margin_top - config.margin_bottom
+  const printScreenW = printW * PPI
+  const printScreenH = printH * PPI
+  const printScreenX = config.margin_left * PPI
+  const printScreenY = config.margin_top * PPI
+
+  // Figure on screen
+  const figScreenW = config.fig_width * PPI
+  const figScreenH = config.fig_height * PPI
+
+  // Figure position (clamped to printable area)
+  const maxFigX = Math.max(0, printW - config.fig_width)
+  const maxFigY = Math.max(0, printH - config.fig_height)
+  const clampedFigX = Math.min(Math.max(config.fig_x, 0), maxFigX)
+  const clampedFigY = Math.min(Math.max(config.fig_y, 0), maxFigY)
+  const figScreenLeft = clampedFigX * PPI
+  const figScreenTop = clampedFigY * PPI
+
+  // Drag handlers
+  const onMouseDown = useCallback((e: React.MouseEvent) => {
+    e.preventDefault()
+    draggingRef.current = true
+    dragStartRef.current = {
+      mx: e.clientX,
+      my: e.clientY,
+      fx: clampedFigX,
+      fy: clampedFigY,
+    }
+    const onMove = (ev: MouseEvent) => {
+      if (!draggingRef.current) return
+      const dx = (ev.clientX - dragStartRef.current.mx) / PPI
+      const dy = (ev.clientY - dragStartRef.current.my) / PPI
+      const newX = Math.min(Math.max(dragStartRef.current.fx + dx, 0), maxFigX)
+      const newY = Math.min(Math.max(dragStartRef.current.fy + dy, 0), maxFigY)
+      onUpdateConfig({ fig_x: Math.round(newX * 100) / 100, fig_y: Math.round(newY * 100) / 100 })
+    }
+    const onUp = () => {
+      draggingRef.current = false
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }, [clampedFigX, clampedFigY, PPI, maxFigX, maxFigY, onUpdateConfig])
+
+  const onTouchStart = useCallback((e: React.TouchEvent) => {
+    const touch = e.touches[0]
+    draggingRef.current = true
+    dragStartRef.current = {
+      mx: touch.clientX,
+      my: touch.clientY,
+      fx: clampedFigX,
+      fy: clampedFigY,
+    }
+    const onMove = (ev: TouchEvent) => {
+      if (!draggingRef.current) return
+      const t = ev.touches[0]
+      const dx = (t.clientX - dragStartRef.current.mx) / PPI
+      const dy = (t.clientY - dragStartRef.current.my) / PPI
+      const newX = Math.min(Math.max(dragStartRef.current.fx + dx, 0), maxFigX)
+      const newY = Math.min(Math.max(dragStartRef.current.fy + dy, 0), maxFigY)
+      onUpdateConfig({ fig_x: Math.round(newX * 100) / 100, fig_y: Math.round(newY * 100) / 100 })
+    }
+    const onEnd = () => {
+      draggingRef.current = false
+      window.removeEventListener('touchmove', onMove)
+      window.removeEventListener('touchend', onEnd)
+    }
+    window.addEventListener('touchmove', onMove)
+    window.addEventListener('touchend', onEnd)
+  }, [clampedFigX, clampedFigY, PPI, maxFigX, maxFigY, onUpdateConfig])
+
+  const dpi = config.dpi
+  const figW = config.fig_width
+  const figH = config.fig_height
 
   return (
     <div className="flex flex-col h-full">
       {/* Toolbar strip */}
       <div className="flex items-center justify-between px-4 py-2 border-b border-brand-border bg-brand-sidebar flex-shrink-0">
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 flex-wrap">
           <span className="text-xs text-brand-muted font-mono">
-            {widthIn}&Prime; × {heightIn}&Prime;
+            Page: {config.canvas_width}&Prime; × {config.canvas_height}&Prime;
+          </span>
+          <span className="text-brand-border text-xs">·</span>
+          <span className="text-xs text-brand-muted font-mono">
+            Fig: {figW}&Prime; × {figH}&Prime;
           </span>
           <span className="text-brand-border text-xs">·</span>
           <span className="text-xs text-brand-muted font-mono">{dpi} DPI</span>
@@ -106,54 +201,107 @@ export default function CanvasPanel({
             <p className="text-sm">No render available</p>
           </div>
         ) : (
-          /* Page + figure */
+          /* Page with figure */
           <div
-            className="relative flex items-center justify-center"
+            className="relative flex-shrink-0"
             style={{
-              width: displayW + 32,
-              height: displayH + 32,
+              width: pageScreenW,
+              height: pageScreenH,
               background: '#ffffff',
               borderRadius: 2,
               boxShadow: '0 8px 40px rgba(0,0,0,0.7), 0 2px 8px rgba(0,0,0,0.5)',
             }}
           >
-            {/* Paper grid lines (subtle) */}
+            {/* Subtle paper grid */}
             <div
-              className="absolute inset-0 opacity-5"
+              className="absolute inset-0 opacity-5 pointer-events-none"
               style={{
-                backgroundImage: 'repeating-linear-gradient(0deg, #999 0, #999 1px, transparent 1px, transparent 8px), repeating-linear-gradient(90deg, #999 0, #999 1px, transparent 1px, transparent 8px)',
+                backgroundImage:
+                  'repeating-linear-gradient(0deg, #999 0, #999 1px, transparent 1px, transparent 8px), repeating-linear-gradient(90deg, #999 0, #999 1px, transparent 1px, transparent 8px)',
               }}
             />
 
-            {/* Rendered figure */}
-            {imageData && (
-              <img
-                src={`data:image/png;base64,${imageData}`}
-                alt="Rendered figure"
-                style={{ width: displayW, height: displayH, display: 'block', position: 'relative' }}
-                draggable={false}
-              />
-            )}
+            {/* Margin guides */}
+            <div
+              className="absolute pointer-events-none"
+              style={{
+                left: printScreenX,
+                top: printScreenY,
+                width: printScreenW,
+                height: printScreenH,
+                border: '1px dashed rgba(201, 100, 66, 0.35)',
+                borderRadius: 1,
+              }}
+            />
 
-            {/* Loading overlay */}
-            {loading && (
-              <div className="absolute inset-0 flex items-center justify-center bg-white/60 rounded-sm">
-                <Loader2 size={24} className="animate-spin text-brand-coral" />
+            {/* Printable area with figure */}
+            <div
+              className="absolute overflow-hidden"
+              style={{
+                left: printScreenX,
+                top: printScreenY,
+                width: printScreenW,
+                height: printScreenH,
+              }}
+            >
+              {/* Figure */}
+              <div
+                className="absolute select-none"
+                style={{
+                  left: figScreenLeft,
+                  top: figScreenTop,
+                  width: figScreenW,
+                  height: figScreenH,
+                  cursor: 'grab',
+                  boxShadow: '0 2px 12px rgba(0,0,0,0.15)',
+                  outline: '1px solid rgba(201, 100, 66, 0.3)',
+                }}
+                onMouseDown={onMouseDown}
+                onTouchStart={onTouchStart}
+              >
+                {imageData && (
+                  <img
+                    src={`data:image/png;base64,${imageData}`}
+                    alt="Rendered figure"
+                    style={{ width: figScreenW, height: figScreenH, display: 'block' }}
+                    draggable={false}
+                  />
+                )}
+
+                {/* Loading overlay on figure */}
+                {loading && (
+                  <div className="absolute inset-0 flex items-center justify-center bg-white/70">
+                    <Loader2 size={20} className="animate-spin text-brand-coral" />
+                  </div>
+                )}
+
+                {/* Figure dimension label */}
+                <div
+                  className="absolute pointer-events-none"
+                  style={{ bottom: -18, left: 0, right: 0, display: 'flex', justifyContent: 'center' }}
+                >
+                  <span className="text-[9px] font-mono text-brand-coral opacity-70 bg-white/80 px-1 rounded">
+                    {figW}&Prime; × {figH}&Prime;
+                  </span>
+                </div>
               </div>
-            )}
+            </div>
 
-            {/* Dimension rulers */}
-            <div className="absolute -bottom-6 left-0 right-0 flex justify-center">
-              <span className="text-xs font-mono text-brand-muted opacity-60">
-                {widthIn}&Prime;
+            {/* Page dimension labels */}
+            <div
+              className="absolute pointer-events-none"
+              style={{ bottom: -20, left: 0, right: 0, display: 'flex', justifyContent: 'center' }}
+            >
+              <span className="text-[10px] font-mono text-brand-muted opacity-60">
+                {config.canvas_width}&Prime;
               </span>
             </div>
             <div
-              className="absolute -right-7 flex items-center justify-center"
-              style={{ top: 0, bottom: 0, writingMode: 'vertical-rl' }}
+              className="absolute pointer-events-none"
+              style={{ right: -24, top: 0, bottom: 0, display: 'flex', alignItems: 'center', writingMode: 'vertical-rl' as const }}
             >
-              <span className="text-xs font-mono text-brand-muted opacity-60">
-                {heightIn}&Prime;
+              <span className="text-[10px] font-mono text-brand-muted opacity-60">
+                {config.canvas_height}&Prime;
               </span>
             </div>
           </div>

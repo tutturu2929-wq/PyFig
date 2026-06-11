@@ -25,8 +25,8 @@ export function usePlotConfig(): UsePlotConfigReturn {
     setConfig(DEFAULT_CONFIG);
   }, []);
 
-  const widthPx = Math.round(config.width_inches * config.dpi);
-  const heightPx = Math.round(config.height_inches * config.dpi);
+  const widthPx = Math.round(config.fig_width * config.dpi);
+  const heightPx = Math.round(config.fig_height * config.dpi);
 
   return { config, update, updateMany, reset, widthPx, heightPx };
 }

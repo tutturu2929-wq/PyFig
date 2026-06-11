@@ -1,17 +1,28 @@
+import { useState } from 'react'
 import { usePlotConfig } from './hooks/usePlotConfig'
 import { useRenderPlot } from './hooks/useRenderPlot'
 import Header from './components/Header'
 import ControlsSidebar from './components/ControlsSidebar'
 import CanvasPanel from './components/CanvasPanel'
 import CodeOutput from './components/CodeOutput'
+import ImportCodeModal from './components/ImportCodeModal'
+import { PlotConfig } from './types/plot'
 
 export default function App() {
-  const { config, update, updateMany, reset, widthPx, heightPx } = usePlotConfig()
-  const { imageData, renderMs, loading, error } = useRenderPlot(config)
+  const { config, update, updateMany, reset } = usePlotConfig()
+  const { imageData, widthPx, heightPx, renderMs, loading, error } = useRenderPlot(config)
+  const [importModalOpen, setImportModalOpen] = useState(false)
+
+  const handleApplyImportedConfig = (partial: Partial<PlotConfig>) => {
+    updateMany(partial)
+  }
 
   return (
     <div className="flex flex-col h-screen overflow-hidden bg-brand-sidebar">
-      <Header onReset={reset} />
+      <Header
+        onReset={reset}
+        onImportCode={() => setImportModalOpen(true)}
+      />
 
       <div className="flex flex-1 overflow-hidden">
         {/* Left sidebar: controls */}
@@ -25,12 +36,11 @@ export default function App() {
             imageData={imageData}
             widthPx={widthPx}
             heightPx={heightPx}
-            widthIn={config.width_inches}
-            heightIn={config.height_inches}
-            dpi={config.dpi}
+            config={config}
             renderMs={renderMs}
             loading={loading}
             error={error}
+            onUpdateConfig={updateMany}
           />
         </main>
 
@@ -39,6 +49,12 @@ export default function App() {
           <CodeOutput config={config} />
         </aside>
       </div>
+
+      <ImportCodeModal
+        isOpen={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        onApplyConfig={handleApplyImportedConfig}
+      />
     </div>
   )
 }

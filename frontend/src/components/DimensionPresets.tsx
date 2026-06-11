@@ -20,8 +20,8 @@ interface DimensionPresetsProps {
 
 function isPresetActive(config: PlotConfig, preset: Preset): boolean {
   return (
-    Math.abs(config.width_inches - preset.width) < 0.01 &&
-    Math.abs(config.height_inches - preset.height) < 0.01
+    Math.abs(config.fig_width - preset.width) < 0.01 &&
+    Math.abs(config.fig_height - preset.height) < 0.01
   )
 }
 
@@ -34,7 +34,7 @@ export default function DimensionPresets({ config, updateMany }: DimensionPreset
         <button
           key={preset.shortLabel}
           title={preset.label}
-          onClick={() => updateMany({ width_inches: preset.width, height_inches: preset.height })}
+          onClick={() => updateMany({ fig_width: preset.width, fig_height: preset.height })}
           className={
             isPresetActive(config, preset)
               ? 'btn-toggle-active text-xs px-2.5 py-1 rounded'
