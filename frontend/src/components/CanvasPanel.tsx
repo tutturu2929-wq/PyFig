@@ -1,5 +1,5 @@
 import { useRef, useEffect, useState, useCallback } from 'react'
-import { Loader2, AlertCircle, ImageOff } from 'lucide-react'
+import { Loader2, AlertCircle, ImageOff, ZoomIn, ZoomOut, Maximize2 } from 'lucide-react'
 import { PlotConfig } from '../types/plot'
 
 interface CanvasPanelProps {
@@ -24,7 +24,13 @@ export default function CanvasPanel({
   onUpdateConfig,
 }: CanvasPanelProps) {
   const containerRef = useRef<HTMLDivElement>(null)
-  const [scale, setScale] = useState(1)
+  const [fitScale, setFitScale] = useState(1)
+  const [zoomMult, setZoomMult] = useState(1)
+  const scale = fitScale * zoomMult
+
+  const zoomIn  = useCallback(() => setZoomMult(z => Math.min(+(z * 1.25).toFixed(4), 4)), [])
+  const zoomOut = useCallback(() => setZoomMult(z => Math.max(+(z * 0.8).toFixed(4), 0.1)), [])
+  const zoomFit = useCallback(() => setZoomMult(1), [])
 
   // Drag state
   const draggingRef = useRef(false)
@@ -37,16 +43,16 @@ export default function CanvasPanel({
   }
 
   useEffect(() => {
-    const update = () => {
+    const computeFit = () => {
       if (!containerRef.current) return
       const { clientWidth, clientHeight } = containerRef.current
       const padding = 80
-      const scaleX = (clientWidth - padding) / (pagePx.w * 96) // 96px per inch approx for screen
+      const scaleX = (clientWidth - padding) / (pagePx.w * 96)
       const scaleY = (clientHeight - padding) / (pagePx.h * 96)
-      setScale(Math.min(scaleX, scaleY, 1.2))
+      setFitScale(Math.min(scaleX, scaleY, 1.2))
     }
-    update()
-    const ro = new ResizeObserver(update)
+    computeFit()
+    const ro = new ResizeObserver(computeFit)
     if (containerRef.current) ro.observe(containerRef.current)
     return () => ro.disconnect()
   }, [pagePx.w, pagePx.h])
@@ -165,9 +171,7 @@ export default function CanvasPanel({
         </div>
         <div className="flex items-center gap-2">
           {renderMs !== null && !loading && (
-            <span className="text-xs text-brand-muted font-mono">
-              {renderMs} ms
-            </span>
+            <span className="text-xs text-brand-muted font-mono">{renderMs} ms</span>
           )}
           {loading && (
             <span className="flex items-center gap-1 text-xs text-brand-warm">
@@ -175,13 +179,44 @@ export default function CanvasPanel({
               Rendering…
             </span>
           )}
+          {/* Zoom controls */}
+          <div className="flex items-center gap-1 ml-2 border-l border-brand-border pl-2">
+            <button
+              onClick={zoomOut}
+              className="p-1 rounded hover:bg-white/10 text-brand-muted hover:text-brand-text transition-colors"
+              title="Zoom out"
+            >
+              <ZoomOut size={13} />
+            </button>
+            <button
+              onClick={zoomFit}
+              className="px-1.5 py-0.5 rounded text-[10px] font-mono hover:bg-white/10 text-brand-muted hover:text-brand-text transition-colors min-w-[42px] text-center"
+              title="Fit to window"
+            >
+              {Math.round(scale * 100)}%
+            </button>
+            <button
+              onClick={zoomIn}
+              className="p-1 rounded hover:bg-white/10 text-brand-muted hover:text-brand-text transition-colors"
+              title="Zoom in"
+            >
+              <ZoomIn size={13} />
+            </button>
+            <button
+              onClick={zoomFit}
+              className="p-1 rounded hover:bg-white/10 text-brand-muted hover:text-brand-text transition-colors"
+              title="Fit to window"
+            >
+              <Maximize2 size={13} />
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Canvas viewport */}
+      {/* Canvas viewport — overflow-auto so zoomed pages are scrollable */}
       <div
         ref={containerRef}
-        className="flex-1 flex items-center justify-center overflow-hidden"
+        className="flex-1 flex items-center justify-center overflow-auto"
         style={{ background: 'radial-gradient(ellipse at center, #1e1e1e 0%, #0e0e0e 100%)' }}
       >
         {error ? (

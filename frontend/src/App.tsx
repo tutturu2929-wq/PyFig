@@ -10,11 +10,14 @@ import { PlotConfig } from './types/plot'
 
 export default function App() {
   const { config, update, updateMany, reset } = usePlotConfig()
-  const { imageData, widthPx, heightPx, renderMs, loading, error } = useRenderPlot(config)
+  const { imageData, widthPx, heightPx, renderMs, loading, error, triggerRender } = useRenderPlot(config)
   const [importModalOpen, setImportModalOpen] = useState(false)
 
   const handleApplyImportedConfig = (partial: Partial<PlotConfig>) => {
     updateMany(partial)
+    // Also trigger directly with the merged config so the render fires
+    // even if the React effect cycle hasn't processed the state update yet.
+    triggerRender({ ...config, ...partial })
   }
 
   return (
