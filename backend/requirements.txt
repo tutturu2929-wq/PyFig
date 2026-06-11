@@ -1,0 +1,7 @@
+fastapi
+uvicorn[standard]
+matplotlib
+seaborn
+numpy
+pillow
+python-multipart
