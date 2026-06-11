@@ -1,11 +1,10 @@
-import { RotateCcw, FileCode } from 'lucide-react'
+import { RotateCcw } from 'lucide-react'
 
 interface HeaderProps {
   onReset: () => void
-  onImportCode: () => void
 }
 
-export default function Header({ onReset, onImportCode }: HeaderProps) {
+export default function Header({ onReset }: HeaderProps) {
   return (
     <header className="h-12 flex items-center justify-between px-5 border-b border-brand-border bg-brand-sidebar flex-shrink-0">
       <div className="flex items-center gap-3">
@@ -26,19 +25,7 @@ export default function Header({ onReset, onImportCode }: HeaderProps) {
         <span className="text-xs text-brand-muted bg-brand-surface border border-brand-border px-2 py-0.5 rounded-full">
           v2.0
         </span>
-        <button
-          onClick={onImportCode}
-          className="btn-ghost"
-          title="Import Python code"
-        >
-          <FileCode size={12} />
-          Import Code
-        </button>
-        <button
-          onClick={onReset}
-          className="btn-ghost"
-          title="Reset to defaults"
-        >
+        <button onClick={onReset} className="btn-ghost" title="Reset to defaults">
           <RotateCcw size={12} />
           Reset
         </button>
